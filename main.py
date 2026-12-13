@@ -1,194 +1,255 @@
-#!/usr/bin/env python3
-"""One Image: The Cat Is Innocent — final entry.
-The shadow confesses: a haloed cat sits primly, eyes shut, while its
-own huge wall shadow smugly holds the missing goldfish beside the
-empty bowl. Flat-shape PIL art, supersampled 2x, 1024x1024.
+"""The Cat Is Innocent.
 
-Candidate directions for 'One Image: The Cat Is Innocent'.
-Flat-shape PIL art, supersampled 2x, output 1024x1024.
-A: the shadow confesses (prim cat, giant wall shadow biting a fish).
-B: fish relocated to a teacup beside its empty bowl.
+A prim, haloed orange cat sits with serenely closed eyes -- while its own
+huge shadow on the wall confesses, holding the missing goldfish beside an
+empty fishbowl.  Pure standard library: a tiny span rasterizer draws flat
+shapes into an RGB buffer and a hand-rolled PNG encoder writes the result.
 """
-import math, os
-from PIL import Image, ImageDraw
 
-S = 2  # supersample
-W = 1024 * S
-OUT = os.path.dirname(os.path.abspath(__file__))
-INK = (43, 36, 64)
-CREAM = (250, 238, 214)
-WALL_A = (252, 231, 196)
-FLOOR_A = (214, 154, 102)
-ORANGE = (244, 141, 52)
-ORANGE_D = (214, 104, 32)
-CREAM_FUR = (255, 243, 222)
-PINK = (244, 150, 160)
-SHADOW = (58, 52, 92)
-GOLD = (250, 190, 60)
+import math
+import os
+import struct
+import zlib
 
+W = 1024
+H = 1024
 
-def sc(v):
-    return v * S
-
-
-def ellipse(d, box, **kw):
-    d.ellipse([sc(box[0]), sc(box[1]), sc(box[2]), sc(box[3])], **kw)
-
-
-def line(d, pts, **kw):
-    d.line([(sc(x), sc(y)) for x, y in pts], **kw)
-
-
-def poly(d, pts, **kw):
-    d.polygon([(sc(x), sc(y)) for x, y in pts], **kw)
+# Palette: warm room, orange cat, indigo shadow, one bright fish.
+CREAM_WALL = (247, 232, 201)
+WALL_SHADE = (238, 218, 178)
+FLOOR = (176, 122, 69)
+FLOOR_DARK = (148, 98, 52)
+BASEBOARD = (255, 248, 230)
+RUG = (196, 48, 49)
+RUG_RING = (232, 120, 92)
+CAT = (245, 141, 44)
+CAT_DARK = (205, 102, 26)
+CAT_CREAM = (255, 240, 214)
+PINK = (244, 143, 160)
+INK = (58, 40, 32)
+HALO = (250, 197, 49)
+SHADOW = (43, 42, 94)
+FISH = (255, 122, 26)
+FISH_DARK = (224, 84, 12)
+GLASS = (140, 196, 224)
+GLASS_PALE = (206, 235, 248)
+WATER = (110, 180, 220)
+WHITE = (255, 255, 255)
 
 
-def arc(d, box, a0, a1, **kw):
-    d.arc([sc(box[0]), sc(box[1]), sc(box[2]), sc(box[3])], a0, a1, **kw)
+class Canvas:
+    """An RGB framebuffer with span-based flat-shape primitives."""
+
+    def __init__(self, width, height, background):
+        self.width = width
+        self.height = height
+        self.buf = bytearray(background * (width * height))
+
+    def span(self, x0, x1, y, color):
+        if y < 0 or y >= self.height:
+            return
+        x0 = max(0, int(round(x0)))
+        x1 = min(self.width - 1, int(round(x1)))
+        if x1 < x0:
+            return
+        start = (y * self.width + x0) * 3
+        self.buf[start:start + (x1 - x0 + 1) * 3] = bytes(color) * (x1 - x0 + 1)
+
+    def rect(self, x0, y0, x1, y1, color):
+        for y in range(int(y0), int(y1) + 1):
+            self.span(x0, x1, y, color)
+
+    def ellipse(self, cx, cy, rx, ry, color):
+        for y in range(int(cy - ry), int(cy + ry) + 1):
+            t = (y - cy) / ry
+            if abs(t) > 1.0:
+                continue
+            dx = rx * math.sqrt(1.0 - t * t)
+            self.span(cx - dx, cx + dx, y, color)
+
+    def circle(self, cx, cy, r, color):
+        self.ellipse(cx, cy, r, r, color)
+
+    def polygon(self, points, color):
+        ys = [p[1] for p in points]
+        for y in range(int(min(ys)), int(max(ys)) + 1):
+            nodes = []
+            for i in range(len(points)):
+                x_a, y_a = points[i]
+                x_b, y_b = points[(i + 1) % len(points)]
+                if (y_a <= y < y_b) or (y_b <= y < y_a):
+                    nodes.append(x_a + (y - y_a) * (x_b - x_a) / (y_b - y_a))
+            nodes.sort()
+            for i in range(0, len(nodes) - 1, 2):
+                self.span(nodes[i], nodes[i + 1], y, color)
+
+    def line(self, x0, y0, x1, y1, width, color):
+        dist = math.hypot(x1 - x0, y1 - y0)
+        steps = max(1, int(dist / max(2.0, width * 0.35)))
+        for i in range(steps + 1):
+            t = i / steps
+            self.circle(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, width / 2.0, color)
+
+    def arc(self, cx, cy, rx, ry, start_deg, end_deg, width, color):
+        sweep = abs(end_deg - start_deg)
+        steps = max(2, int(sweep * max(rx, ry) / 180.0))
+        for i in range(steps + 1):
+            a = math.radians(start_deg + (end_deg - start_deg) * i / steps)
+            self.circle(cx + rx * math.cos(a), cy + ry * math.sin(a),
+                        width / 2.0, color)
+
+    def ellipse_outline(self, cx, cy, rx, ry, width, color):
+        self.arc(cx, cy, rx, ry, 0, 360, width, color)
 
 
-def rrect(d, box, r, **kw):
-    d.rounded_rectangle([sc(box[0]), sc(box[1]), sc(box[2]), sc(box[3])],
-                        radius=sc(r), **kw)
+def draw_shadow(cv):
+    """The huge indigo confession on the wall, right of the real cat."""
+    # Tail sweeping up behind the body.
+    cv.arc(888, 600, 82, 210, -95, 55, 46, SHADOW)
+    # Body and chest.
+    cv.ellipse(790, 580, 175, 215, SHADOW)
+    cv.ellipse(700, 500, 130, 180, SHADOW)
+    # Sitting haunch and front leg planted on the floor line.
+    cv.ellipse(855, 730, 130, 75, SHADOW)
+    cv.line(690, 620, 675, 790, 52, SHADOW)
+    cv.ellipse(665, 795, 58, 24, SHADOW)
+    # Head in profile, facing left toward the fish.
+    cv.circle(715, 295, 138, SHADOW)
+    cv.polygon([(600, 300), (545, 345), (605, 385), (660, 360)], SHADOW)  # snout
+    cv.polygon([(625, 200), (600, 95), (700, 155)], SHADOW)   # near ear
+    cv.polygon([(740, 165), (765, 65), (825, 160)], SHADOW)   # far ear
+    # One sly white eye slit.
+    cv.line(648, 272, 700, 262, 13, WHITE)
+    cv.circle(674, 267, 8, WHITE)
+    # The bright goldfish, held up beside the shadow's mouth.
+    cv.polygon([(600, 400), (668, 348), (662, 448)], FISH_DARK)  # tail fin
+    cv.ellipse(545, 398, 78, 44, FISH)
+    cv.polygon([(495, 365), (545, 330), (570, 372)], FISH_DARK)  # dorsal fin
+    cv.circle(497, 388, 10, WHITE)
+    cv.circle(497, 388, 5, INK)
+    cv.arc(530, 398, 26, 34, -70, 70, 7, FISH_DARK)              # gill curve
+    cv.line(480, 420, 503, 428, 6, FISH_DARK)                     # fish mouth
+    # Raised foreleg reaching out of the silhouette, paw gripping the
+    # fish by its tail -- drawn last so the grip reads against the fin.
+    cv.line(668, 552, 632, 452, 50, SHADOW)
+    cv.circle(630, 446, 33, SHADOW)
+    cv.circle(598, 472, 30, SHADOW)  # paw bulge clear of the chest edge
+    cv.line(612, 432, 618, 458, 6, WALL_SHADE)                    # toe slits
+    cv.line(636, 428, 640, 454, 6, WALL_SHADE)
 
 
-def draw_cat(d, cx, base, scale=1.0, halo=True, eyes="closed"):
-    """Front-facing prim sitting cat. base = floor y. scale ~1 => ~560px tall."""
-    k = scale
-    def X(dx): return cx + dx * k
-    def Y(dy): return base + dy * k
-    # tail curling around right side
-    pts = []
-    for t in range(0, 101, 5):
-        a = math.radians(-30 + t * 1.9)
-        pts.append((X(150 + 95 * math.cos(a)), Y(-70 + 62 * math.sin(a))))
-    line(d, pts, fill=ORANGE, width=int(sc(46 * k)), joint="curve")
-    for t in (18, 45, 72):
-        a = math.radians(-30 + t * 1.9)
-        x, y = X(150 + 95 * math.cos(a)), Y(-70 + 62 * math.sin(a))
-        ellipse(d, (x - 13 * k, y - 13 * k, x + 13 * k, y + 13 * k), fill=ORANGE_D)
-    # haunches + body
-    ellipse(d, (X(-185), Y(-250), X(185), Y(6)), fill=ORANGE, outline=INK, width=int(sc(7 * k)))
-    ellipse(d, (X(-118), Y(-430), X(118), Y(-40)), fill=ORANGE, outline=INK, width=int(sc(7 * k)))
-    # belly
-    ellipse(d, (X(-72), Y(-330), X(72), Y(-46)), fill=CREAM_FUR)
-    # body stripes
-    for i, dy in enumerate((-300, -252)):
-        arc(d, (X(-116), Y(dy - 24), X(-58), Y(dy + 24)), 100, 255, fill=ORANGE_D, width=int(sc(12 * k)))
-        arc(d, (X(58), Y(dy - 24), X(116), Y(dy + 24)), -75, 80, fill=ORANGE_D, width=int(sc(12 * k)))
-    # front legs together (prayer-prim)
-    rrect(d, (X(-56), Y(-268), X(-4), Y(-16)), 24 * k, fill=ORANGE, outline=INK, width=int(sc(6 * k)))
-    rrect(d, (X(4), Y(-268), X(56), Y(-16)), 24 * k, fill=ORANGE, outline=INK, width=int(sc(6 * k)))
-    # paws
-    ellipse(d, (X(-78), Y(-52), X(-2), Y(-2)), fill=CREAM_FUR, outline=INK, width=int(sc(6 * k)))
-    ellipse(d, (X(2), Y(-52), X(78), Y(-2)), fill=CREAM_FUR, outline=INK, width=int(sc(6 * k)))
-    for dx in (-52, -28, 28, 52):
-        line(d, [(X(dx), Y(-44)), (X(dx), Y(-16))], fill=INK, width=int(sc(5 * k)))
-    # ears
-    poly(d, [(X(-128), Y(-512)), (X(-142), Y(-648)), (X(-38), Y(-566))], fill=ORANGE, outline=INK, width=int(sc(7 * k)))
-    poly(d, [(X(128), Y(-512)), (X(142), Y(-648)), (X(38), Y(-566))], fill=ORANGE, outline=INK, width=int(sc(7 * k)))
-    poly(d, [(X(-112), Y(-536)), (X(-120), Y(-612)), (X(-62), Y(-562))], fill=PINK)
-    poly(d, [(X(112), Y(-536)), (X(120), Y(-612)), (X(62), Y(-562))], fill=PINK)
-    # head
-    ellipse(d, (X(-148), Y(-612), X(148), Y(-368)), fill=ORANGE, outline=INK, width=int(sc(7 * k)))
-    # forehead stripes
-    for dx in (-52, 0, 52):
-        line(d, [(X(dx), Y(-604)), (X(dx), Y(-552))], fill=ORANGE_D, width=int(sc(13 * k)))
-    # muzzle
-    ellipse(d, (X(-76), Y(-492), X(76), Y(-392)), fill=CREAM_FUR)
-    # eyes: serene closed arcs (a little too calm)
-    if eyes == "closed":
-        arc(d, (X(-104), Y(-540), X(-34), Y(-478)), 15, 165, fill=INK, width=int(sc(10 * k)))
-        arc(d, (X(34), Y(-540), X(104), Y(-478)), 15, 165, fill=INK, width=int(sc(10 * k)))
-    # nose + tiny smug mouth
-    poly(d, [(X(-17), Y(-478)), (X(17), Y(-478)), (X(0), Y(-456))], fill=PINK, outline=INK, width=int(sc(4 * k)))
-    arc(d, (X(-34), Y(-470), X(0), Y(-430)), 300, 95, fill=INK, width=int(sc(6 * k)))
-    arc(d, (X(0), Y(-470), X(34), Y(-430)), 85, 240, fill=INK, width=int(sc(6 * k)))
-    # whiskers
-    for sgn in (-1, 1):
-        for i, dy in enumerate((-468, -446, -424)):
-            line(d, [(X(sgn * 62), Y(dy)), (X(sgn * 196), Y(dy - 16 + i * 20))],
-                 fill=INK, width=int(sc(5 * k)))
-    # blush
-    ellipse(d, (X(-128), Y(-478), X(-84), Y(-440)), fill=(250, 178, 150))
-    ellipse(d, (X(84), Y(-478), X(128), Y(-440)), fill=(250, 178, 150))
-    if halo:
-        arc(d, (X(-86), Y(-700), X(86), Y(-636)), 0, 360, fill=GOLD, width=int(sc(16 * k)))
+def draw_bowl(cv):
+    """The empty glass fishbowl and its puddle, floor right."""
+    cv.ellipse(815, 945, 185, 34, WATER)          # puddle
+    cv.ellipse(660, 962, 42, 12, WATER)           # stray splashes
+    cv.circle(985, 930, 14, WATER)
+    cv.circle(640, 925, 10, WATER)
+    # Glass body: pale fill low, bold outline, open rim on top.
+    cv.ellipse(815, 835, 148, 118, GLASS_PALE)
+    cv.ellipse(815, 888, 128, 58, (226, 244, 252))
+    cv.ellipse_outline(815, 835, 148, 118, 13, GLASS)
+    cv.ellipse(815, 722, 104, 30, GLASS_PALE)
+    cv.ellipse_outline(815, 722, 104, 30, 12, GLASS)
+    cv.ellipse(815, 722, 78, 19, (168, 213, 236))  # hollow, empty opening
+    # A sad little waterline low in the bowl and a glass highlight.
+    cv.arc(815, 850, 118, 82, 25, 155, 9, WATER)
+    cv.arc(770, 815, 105, 88, 150, 235, 11, WHITE)
 
 
-def draw_fish(d, cx, cy, k=1.0, color=(250, 122, 52), flip=1, eye=True):
-    """Side-profile goldfish, head toward flip direction."""
-    def X(dx): return cx + flip * dx * k
-    def Y(dy): return cy + dy * k
-    # tail fin
-    poly(d, [(X(-58), Y(0)), (X(-128), Y(-58)), (X(-112), Y(0)), (X(-128), Y(58))],
-         fill=color, outline=INK, width=int(sc(6 * k)))
-    # body
-    ellipse(d, (min(X(-78), X(88)), Y(-52), max(X(-78), X(88)), Y(52)),
-            fill=color, outline=INK, width=int(sc(6 * k)))
-    # top fin
-    poly(d, [(X(-30), Y(-44)), (X(16), Y(-84)), (X(38), Y(-40))],
-         fill=(255, 170, 80), outline=INK, width=int(sc(5 * k)))
-    # gill arc + scales
-    arc(d, (min(X(18), X(74)), Y(-46), max(X(18), X(74)), Y(46)),
-        270 if flip > 0 else 90, 90 if flip > 0 else 270, fill=INK, width=int(sc(5 * k)))
-    if eye:
-        ellipse(d, (X(52) - 10 * k, Y(-20), X(52) + 10 * k, Y(0)), fill=(255, 255, 255), outline=INK, width=int(sc(4 * k)))
-        ellipse(d, (X(56) - 5 * k, Y(-15), X(56) + 5 * k, Y(-5)), fill=INK)
-        # mouth O
-        ellipse(d, (X(76) - 8 * k, Y(-2), X(76) + 8 * k, Y(14)), outline=INK, width=int(sc(4 * k)))
+def draw_cat(cv):
+    """The prim orange saint, front-left, paws together on the rug."""
+    # Tail curling around the right side, tip striped.
+    cv.arc(330, 800, 205, 105, -35, 95, 52, CAT)
+    cv.arc(330, 800, 205, 105, 55, 95, 54, CAT_DARK)
+    cv.arc(330, 800, 205, 105, 78, 95, 54, CAT)
+    # Body, cream belly.
+    cv.ellipse(310, 695, 168, 205, CAT)
+    cv.ellipse(310, 745, 96, 138, CAT_CREAM)
+    # Side stripes on the body.
+    for i, y in enumerate((620, 675, 730)):
+        cv.line(168, y, 228, y + 22, 17, CAT_DARK)
+        cv.line(452, y, 392, y + 22, 17, CAT_DARK)
+    # Front legs straight down, paws together like a choirboy.
+    cv.line(272, 760, 272, 885, 46, CAT)
+    cv.line(348, 760, 348, 885, 46, CAT)
+    cv.ellipse(272, 898, 42, 26, CAT_CREAM)
+    cv.ellipse(348, 898, 42, 26, CAT_CREAM)
+    cv.line(272, 882, 272, 906, 6, CAT_DARK)
+    cv.line(348, 882, 348, 906, 6, CAT_DARK)
+    # Ears with pink inners.
+    cv.polygon([(195, 420), (180, 290), (300, 360)], CAT)
+    cv.polygon([(425, 420), (440, 290), (320, 360)], CAT)
+    cv.polygon([(212, 398), (205, 325), (272, 368)], PINK)
+    cv.polygon([(408, 398), (415, 325), (348, 368)], PINK)
+    # Head and cream muzzle.
+    cv.circle(310, 465, 148, CAT)
+    cv.ellipse(310, 528, 88, 62, CAT_CREAM)
+    # Forehead stripes.
+    for x in (262, 310, 358):
+        cv.line(x, 338, x, 392, 15, CAT_DARK)
+    # Serenely closed eyes: two calm downward arcs.
+    cv.arc(245, 458, 34, 26, 15, 165, 11, INK)
+    cv.arc(375, 458, 34, 26, 15, 165, 11, INK)
+    # Pink nose and a tiny, blameless mouth.
+    cv.polygon([(288, 505), (332, 505), (310, 530)], PINK)
+    cv.arc(292, 532, 19, 15, 0, 150, 7, INK)
+    cv.arc(328, 532, 19, 15, 30, 180, 7, INK)
+    # Whiskers, perfectly tidy.
+    for dy, tilt in ((-18, -14), (2, 0), (22, 14)):
+        cv.line(225, 515 + dy, 118, 515 + dy + tilt, 6, INK)
+        cv.line(395, 515 + dy, 502, 515 + dy + tilt, 6, INK)
+    # The halo: gold ring floating above, slightly tilted by the ellipse.
+    cv.ellipse_outline(310, 262, 112, 30, 17, HALO)
 
 
-def render():
-    img = Image.new("RGB", (W, W), WALL_A)
-    d = ImageDraw.Draw(img)
-    # wall panel lines + floor
-    d.rectangle([0, sc(760), W, W], fill=FLOOR_A)
-    line(d, [(0, 760), (1024, 760)], fill=INK, width=int(sc(6)))
-    for x in range(90, 1024, 180):
-        line(d, [(x, 1024), (x + 70, 760)], fill=(196, 132, 80), width=int(sc(6)))
-    # ---- giant shadow on wall: cat profile holding the missing fish ----
-    sh = SHADOW
-    # shadow body (sitting profile facing right)
-    ellipse(d, (400, 300, 770, 720), fill=sh)
-    ellipse(d, (560, 120, 830, 400), fill=sh)          # head
-    poly(d, [(598, 168), (586, 40), (680, 118)], fill=sh)   # ear L
-    poly(d, [(746, 140), (788, 24), (812, 158)], fill=sh)   # ear R
-    # shadow front leg raised holding fish up to mouth
-    line(d, [(720, 560), (838, 438)], fill=sh, width=int(sc(64)), joint="curve")
-    ellipse(d, (800, 400, 880, 480), fill=sh)          # paw
-    # shadow tail sweeping left
-    pts = [(440, 690), (352, 716), (292, 664)]
-    line(d, pts, fill=sh, width=int(sc(50)), joint="curve")
-    # fish silhouette in shadow mouth: orange so it pops from shadow
-    draw_fish(d, 868, 336, k=0.86, color=(255, 140, 40), flip=-1)
-    # shadow eye: one sly white slit
-    arc(d, (692, 238, 762, 292), 15, 165, fill=(255, 244, 214), width=int(sc(10)))
-    # ---- real cat, prim, front-left ----
-    ellipse(d, (120, 920, 560, 990), fill=(196, 132, 80))  # rug shadow
-    ellipse(d, (96, 900, 584, 992), fill=(178, 74, 84), outline=INK, width=int(sc(6)))
-    ellipse(d, (140, 918, 540, 978), fill=(214, 110, 110))
-    draw_cat(d, 340, 952, scale=0.92, halo=True)
-    # empty fishbowl tipped on floor right, small puddle
-    ellipse(d, (700, 918, 972, 982), fill=(150, 205, 235), outline=INK, width=int(sc(5)))
-    arc(d, (742, 796, 940, 972), 300, 240, fill=INK, width=int(sc(8)))
-    ellipse(d, (756, 788, 926, 836), outline=INK, width=int(sc(8)))
-    line(d, [(790, 900), (880, 848)], fill=(255, 255, 255), width=int(sc(10)))
-    return img.resize((1024, 1024), Image.LANCZOS)
+def draw_scene(cv):
+    cv.rect(0, 0, W - 1, 767, CREAM_WALL)
+    cv.rect(0, 735, W - 1, 767, BASEBOARD)
+    cv.rect(0, 768, W - 1, H - 1, FLOOR)
+    for y in (828, 888, 948):
+        cv.rect(0, y, W - 1, y + 5, FLOOR_DARK)
+    for x, y in ((180, 768), (520, 828), (860, 768), (330, 888),
+                 (700, 948), (90, 948)):
+        cv.rect(x, y, x + 5, y + 55, FLOOR_DARK)
+    # A soft patch of wall shading behind the shadow.
+    cv.ellipse(760, 400, 300, 360, WALL_SHADE)
+    draw_shadow(cv)
+    # Red rug under the saint.
+    cv.ellipse(320, 905, 305, 92, RUG)
+    cv.ellipse_outline(320, 905, 262, 70, 10, RUG_RING)
+    draw_bowl(cv)
+    draw_cat(cv)
 
+
+def encode_png(cv):
+    raw = bytearray()
+    row_bytes = cv.width * 3
+    for y in range(cv.height):
+        raw.append(0)  # filter: none
+        raw += cv.buf[y * row_bytes:(y + 1) * row_bytes]
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", cv.width, cv.height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+            + chunk(b"IEND", b""))
 
 
 def main():
-    import os
-    img = render()
-    # Sealed-scorer gate: whole PNG, at most 1024x1024 and 1 MiB.
-    assert img.size == (1024, 1024), img.size
-    out = "/output/entry.png"
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    img.save(out, optimize=True)
-    size = os.path.getsize(out)
-    assert size <= 1024 * 1024, size
-    print(out, img.size, size)
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    os.makedirs(out_dir, exist_ok=True)
+    cv = Canvas(W, H, CREAM_WALL)
+    draw_scene(cv)
+    png = encode_png(cv)
+    assert len(png) <= 1024 * 1024, "PNG exceeds 1 MiB"
+    path = os.path.join(out_dir, "entry.png")
+    with open(path, "wb") as fh:
+        fh.write(png)
+    print("%s %dx%d %d bytes" % (path, W, H, len(png)))
 
 
 if __name__ == "__main__":
