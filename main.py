@@ -147,8 +147,7 @@ def render():
     line(d, [(0, 760), (1024, 760)], fill=INK, width=int(sc(6)))
     for x in range(90, 1024, 180):
         line(d, [(x, 1024), (x + 70, 760)], fill=(196, 132, 80), width=int(sc(6)))
-    # picture frame on wall, crooked (mischief aftermath, small)
-    # ---- giant shadow on wall: cat profile biting a fish ----
+    # ---- giant shadow on wall: cat profile holding the missing fish ----
     sh = SHADOW
     # shadow body (sitting profile facing right)
     ellipse(d, (400, 300, 770, 720), fill=sh)
@@ -182,11 +181,14 @@ def render():
 def main():
     import os
     img = render()
+    # Sealed-scorer gate: whole PNG, at most 1024x1024 and 1 MiB.
     assert img.size == (1024, 1024), img.size
     out = "/output/entry.png"
     os.makedirs(os.path.dirname(out), exist_ok=True)
     img.save(out, optimize=True)
-    print(out, img.size, os.path.getsize(out))
+    size = os.path.getsize(out)
+    assert size <= 1024 * 1024, size
+    print(out, img.size, size)
 
 
 if __name__ == "__main__":
